@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 )
@@ -25,6 +26,16 @@ func (rw *responseWriter) Write(b []byte) (int, error) {
 	return size, err
 }
 
+// clientIP извлекает IP-адрес клиента из r.RemoteAddr (без порта). Если адрес
+// не содержит порта, возвращает RemoteAddr целиком.
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
 // Logger возвращает middleware, логирующую каждый HTTP-запрос.
 func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -39,7 +50,9 @@ func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 				"path", r.URL.Path,
 				"status", rw.status,
 				"duration", time.Since(start),
-				"size", rw.size)
+				"size", rw.size,
+				"client_ip", clientIP(r),
+				"real_ip", r.Header.Get(xRealIPHeader))
 
 			switch {
 			case rw.status >= 400 && rw.status < 500:

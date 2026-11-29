@@ -104,3 +104,49 @@ func TestLogFormatValueString(t *testing.T) {
 	f := NewLogFormatValue(config.JSONLogFormat)
 	assert.Equal(t, "json", f.String())
 }
+
+func TestCIDRValueSet(t *testing.T) {
+	tests := []struct {
+		input   string
+		want    string
+		wantNil bool
+		wantErr bool
+	}{
+		{"192.168.1.0/24", "192.168.1.0/24", false, false},
+		{"2001:db8::/32", "2001:db8::/32", false, false},
+		{"", "", true, false},
+		{"not-a-cidr", "", false, true},
+		{"192.168.1.0", "", false, true},
+		{"192.168.1.0/33", "", false, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.input, func(t *testing.T) {
+			d := NewCIDRValue(nil)
+			err := d.Set(tc.input)
+			if tc.wantErr {
+				assert.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			if tc.wantNil {
+				assert.Nil(t, d.net)
+				return
+			}
+			require.NotNil(t, d.net)
+			assert.Equal(t, tc.want, d.net.String())
+		})
+	}
+}
+
+func TestCIDRValueString(t *testing.T) {
+	d := NewCIDRValue(nil)
+	assert.Equal(t, "", d.String())
+
+	require.NoError(t, d.Set("10.0.0.0/8"))
+	assert.Equal(t, "10.0.0.0/8", d.String())
+}
+
+func TestCIDRValueType(t *testing.T) {
+	d := NewCIDRValue(nil)
+	assert.Equal(t, "string", d.Type())
+}

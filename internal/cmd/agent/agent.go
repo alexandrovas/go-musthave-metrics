@@ -57,6 +57,7 @@ type Agent struct {
 	buffersPool    *pool.Pool[*bytes.Buffer] // переиспользуемые буферы JSON и gzip
 	buffersOnce    sync.Once                 // синхронизирует ленивую инициализацию пула
 	cryptoKey      *rsa.PublicKey
+	realIP         string // локальный IP агента для заголовка X-Real-IP
 }
 
 // New создаёт агента с коллекторами runtime- и системных метрик.
@@ -92,6 +93,14 @@ func (a *Agent) buffers() *pool.Pool[*bytes.Buffer] {
 func (a *Agent) Run() error {
 	if err := a.loadCryptoKey(); err != nil {
 		return err
+	}
+
+	// Определяем IP агента, который сервер увидит как источник запроса,
+	// и будем передавать его в заголовке X-Real-IP для проверки доверенной подсети.
+	if ip, err := outboundIP(a.cfg.ServerAddress); err != nil {
+		a.logger.Warn("failed to determine local IP", "error", err)
+	} else {
+		a.realIP = ip
 	}
 
 	a.logger.Info("Agent is running", "server", a.cfg.ServerAddress, "rate_limit", a.cfg.RateLimit)
@@ -261,7 +270,10 @@ func (a *Agent) sendMetricsBatch(ctx context.Context, metrics []models.Metrics) 
 	return a.sendData(ctx, url, buf.Bytes())
 }
 
-const hashHeader = "HashSHA256"
+const (
+	hashHeader   = "HashSHA256"
+	realIPHeader = "X-Real-IP"
+)
 
 func (a *Agent) sendData(ctx context.Context, url string, data []byte) error {
 	buffers := a.buffers()
@@ -301,6 +313,9 @@ func (a *Agent) sendData(ctx context.Context, url string, data []byte) error {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Content-Encoding", "gzip")
 			req.Header.Set("Accept-Encoding", "gzip")
+			if a.realIP != "" {
+				req.Header.Set(realIPHeader, a.realIP)
+			}
 			if hash != "" {
 				req.Header.Set(hashHeader, hash)
 			}
@@ -332,4 +347,20 @@ func (a *Agent) sendData(ctx context.Context, url string, data []byte) error {
 func isRetriableSendError(err error) bool {
 	_, ok := errors.AsType[net.Error](err)
 	return ok
+}
+
+// outboundIP определяет локальный IP-адрес, который агент использует для
+// исходящих соединений с сервером (адрес, видимый серверу как источник запроса).
+func outboundIP(serverAddr string) (string, error) {
+	conn, err := net.Dial("udp", serverAddr)
+	if err != nil {
+		return "", fmt.Errorf("dial to determine local ip: %w", err)
+	}
+	defer conn.Close()
+
+	addr, ok := conn.LocalAddr().(*net.UDPAddr)
+	if !ok {
+		return "", fmt.Errorf("unexpected local address type %T", conn.LocalAddr())
+	}
+	return addr.IP.String(), nil
 }

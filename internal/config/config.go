@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"reflect"
 	"strings"
@@ -64,6 +65,7 @@ type ServerConfig struct {
 	DatabaseDSN     string        `koanf:"database_dsn"`
 	Key             string        `koanf:"key"`
 	CryptoKey       string        `koanf:"crypto_key"`
+	TrustedSubnet   *net.IPNet    `koanf:"trusted_subnet"`
 	AuditFile       string        `koanf:"audit_file"`
 	AuditURL        string        `koanf:"audit_url"`
 	AuditWorkers    int           `koanf:"audit_workers"`
@@ -133,6 +135,19 @@ func stringToBoolHook(from reflect.Type, to reflect.Type, data any) (any, error)
 	return data, nil
 }
 
+// stringToCIDRDecodeHook учит mapstructure преобразовывать строки
+// формата CIDR в *net.IPNet.
+func stringToCIDRDecodeHook(from reflect.Type, to reflect.Type, data any) (any, error) {
+	if from.Kind() != reflect.String || to != reflect.TypeFor[*net.IPNet]() {
+		return data, nil
+	}
+	f, err := ParseCIDR(data.(string))
+	if err != nil {
+		return data, err
+	}
+	return f, nil
+}
+
 // loadInto читает конфиг из файла, переменных окружения и CLI-флагов (в порядке возрастания приоритета)
 // и распаковывает результат в out.
 func loadInto(configPath string, flags *pflag.FlagSet, out any) error {
@@ -175,6 +190,7 @@ func loadInto(configPath string, flags *pflag.FlagSet, out any) error {
 				durationDecodeHook,
 				slogLevelDecodeHook,
 				logFormatDecodeHook,
+				stringToCIDRDecodeHook,
 				mapstructure.StringToTimeDurationHookFunc(),
 				stringToBoolHook,
 				mapstructure.StringToUint16HookFunc(),

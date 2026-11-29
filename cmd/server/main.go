@@ -66,6 +66,7 @@ func cmd() *cobra.Command {
 	cmd.PersistentFlags().StringP("audit-url", "", "", "URL to send audit events to (audit disabled if empty)")
 	cmd.PersistentFlags().IntP("audit-workers", "", audit.DefaultWorkers, "number of concurrent audit delivery workers")
 	cmd.PersistentFlags().IntP("audit-queue-size", "", audit.DefaultQueueSize, "audit event queue capacity (events dropped when full)")
+	cmd.PersistentFlags().VarP(cmdHelper.NewCIDRValue(nil), "trusted-subnet", "t", "trusted subnet for agent requests (all networks allowed if empty)")
 
 	return cmd
 }

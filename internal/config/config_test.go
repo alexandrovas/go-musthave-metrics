@@ -2,6 +2,7 @@ package config
 
 import (
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -47,6 +48,7 @@ func newServerFlagSet() *pflag.FlagSet {
 	fs.StringP("database-dsn", "d", "", "")
 	fs.StringP("key", "k", "", "")
 	fs.String("crypto-key", "", "")
+	fs.StringP("trusted-subnet", "t", "", "")
 	fs.StringP("audit-file", "", "", "")
 	fs.StringP("audit-url", "", "", "")
 	fs.IntP("audit-workers", "", 4, "")
@@ -428,4 +430,87 @@ func TestLoadServerConfig_InvalidLogLevel(t *testing.T) {
 	_, err := LoadServerConfig(path, pflag.NewFlagSet("empty", pflag.ContinueOnError))
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid log level")
+}
+
+func TestStringToCIDRDecodeHook(t *testing.T) {
+	cidrType := reflect.TypeFor[*net.IPNet]()
+	strType := reflect.TypeFor[string]()
+
+	_, ipv4Net, err := net.ParseCIDR("192.168.1.0/24")
+	require.NoError(t, err)
+
+	tests := []struct {
+		name    string
+		from    reflect.Type
+		to      reflect.Type
+		data    any
+		want    any
+		wantNil bool
+		wantErr bool
+	}{
+		{"valid cidr", strType, cidrType, "192.168.1.0/24", ipv4Net, false, false},
+		{"empty string returns nil", strType, cidrType, "", nil, true, false},
+		{"invalid cidr returns error", strType, cidrType, "not-a-cidr", "not-a-cidr", false, true},
+		{"non-string source passes through", reflect.TypeFor[int](), cidrType, 5, 5, false, false},
+		{"non-cidr target passes through", strType, strType, "192.168.1.0/24", "192.168.1.0/24", false, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := stringToCIDRDecodeHook(tt.from, tt.to, tt.data)
+			if tt.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			if tt.wantNil {
+				assert.Nil(t, got)
+				return
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestLoadServerConfig_TrustedSubnetFromFlags(t *testing.T) {
+	fs := newServerFlagSet()
+	require.NoError(t, fs.Set("trusted-subnet", "192.168.1.0/24"))
+
+	cfg, err := LoadServerConfig(missingConfigPath(t), fs)
+	require.NoError(t, err)
+	require.NotNil(t, cfg.TrustedSubnet)
+	assert.Equal(t, "192.168.1.0/24", cfg.TrustedSubnet.String())
+}
+
+func TestLoadServerConfig_TrustedSubnetFromYAMLFile(t *testing.T) {
+	path := writeConfigFile(t, "trusted_subnet: \"10.0.0.0/8\"\n")
+
+	cfg, err := LoadServerConfig(path, pflag.NewFlagSet("empty", pflag.ContinueOnError))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.TrustedSubnet)
+	assert.Equal(t, "10.0.0.0/8", cfg.TrustedSubnet.String())
+}
+
+func TestLoadServerConfig_TrustedSubnetFromEnv(t *testing.T) {
+	t.Setenv("TRUSTED_SUBNET", "172.16.0.0/12")
+
+	cfg, err := LoadServerConfig(missingConfigPath(t), pflag.NewFlagSet("empty", pflag.ContinueOnError))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.TrustedSubnet)
+	assert.Equal(t, "172.16.0.0/12", cfg.TrustedSubnet.String())
+}
+
+func TestLoadServerConfig_TrustedSubnetUnsetIsNil(t *testing.T) {
+	cfg, err := LoadServerConfig(missingConfigPath(t), newServerFlagSet())
+	require.NoError(t, err)
+	assert.Nil(t, cfg.TrustedSubnet)
+}
+
+func TestLoadServerConfig_InvalidTrustedSubnet(t *testing.T) {
+	fs := newServerFlagSet()
+	require.NoError(t, fs.Set("trusted-subnet", "not-a-cidr"))
+
+	_, err := LoadServerConfig(missingConfigPath(t), fs)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid cidr")
 }

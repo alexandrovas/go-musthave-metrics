@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"log/slog"
+	"net"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -27,8 +28,9 @@ type MetricsService interface {
 var _ MetricsService = (*service.MetricsService)(nil)
 
 type routerOptions struct {
-	hashKey   string
-	cryptoKey *rsa.PrivateKey
+	hashKey       string
+	cryptoKey     *rsa.PrivateKey
+	trustedSubnet *net.IPNet
 }
 
 // Option задаёт дополнительную настройку HTTP-роутера.
@@ -45,6 +47,14 @@ func WithHashKey(key string) Option {
 func WithCryptoKey(key *rsa.PrivateKey) Option {
 	return func(options *routerOptions) {
 		options.cryptoKey = key
+	}
+}
+
+// WithTrustedSubnet ограничивает входящие запросы доверенной подсетью
+// (проверка IP из заголовка X-Real-IP). При nil проверка не применяется.
+func WithTrustedSubnet(subnet *net.IPNet) Option {
+	return func(options *routerOptions) {
+		options.trustedSubnet = subnet
 	}
 }
 
@@ -79,19 +89,27 @@ func NewRouter(repo service.Repository, logger *slog.Logger, auditor *audit.Disp
 		)
 	}
 
-	jsonRouter := r.With(middleware.RequireContentTypeJSON)
-	jsonRouter.Post("/update", h.UpdateMetricJSON)
-	jsonRouter.Post("/update/", h.UpdateMetricJSON) // для успешного прохождения тестов в Github
-	jsonRouter.Post("/updates", h.BatchUpdateMeticsJSON)
-	jsonRouter.Post("/updates/", h.BatchUpdateMeticsJSON) // для успешного прохождения тестов в Github
-	r.Post("/update/{type}/{name}/{value}", h.UpdateMetric)
+	// Middleware доверенной подсети применяется только к маршрутам записи
+	// метрик: /update и /updates. Маршруты чтения (/value), health-check (/ping)
+	// и HTML-страница списка метрик остаются доступны без проверки X-Real-IP.
+	r.Group(func(r chi.Router) {
+		if options.trustedSubnet != nil {
+			r.Use(middleware.RequireTrustedSubnet(options.trustedSubnet))
+		}
 
-	jsonRouter.Post("/value", h.ValueJSON)
-	jsonRouter.Post("/value/", h.ValueJSON) // для успешного прохождения тестов в Github
+		jsonRouter := r.With(middleware.RequireContentTypeJSON)
+		jsonRouter.Post("/update", h.UpdateMetricJSON)
+		jsonRouter.Post("/update/", h.UpdateMetricJSON) // для успешного прохождения тестов в Github
+		jsonRouter.Post("/updates", h.BatchUpdateMeticsJSON)
+		jsonRouter.Post("/updates/", h.BatchUpdateMeticsJSON) // для успешного прохождения тестов в Github
+		r.Post("/update/{type}/{name}/{value}", h.UpdateMetric)
+	})
+
+	r.With(middleware.RequireContentTypeJSON).Post("/value", h.ValueJSON)
+	r.With(middleware.RequireContentTypeJSON).Post("/value/", h.ValueJSON) // для успешного прохождения тестов в Github
 	r.Get("/value/{type}/{name}", h.GetMetric)
 
 	r.Get("/ping", h.Ping)
-
 	r.Get("/", h.ListMetrics)
 
 	return r

@@ -120,6 +120,7 @@ func (s *Server) Run() error {
 		Handler: handlerHttp.NewRouter(repo, s.logger, auditor,
 			handlerHttp.WithHashKey(s.cfg.Key),
 			handlerHttp.WithCryptoKey(cryptoKey),
+			handlerHttp.WithTrustedSubnet(s.cfg.TrustedSubnet),
 		),
 	}
 

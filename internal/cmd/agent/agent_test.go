@@ -507,6 +507,49 @@ func TestSendMetricsBatchOmitsHashHeaderWhenNoKey(t *testing.T) {
 	assert.Empty(t, gotHash)
 }
 
+func TestSendMetricsBatchSetsRealIPHeaderWhenConfigured(t *testing.T) {
+	var gotIP string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotIP = r.Header.Get(realIPHeader)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+	a := &Agent{
+		cfg:        &config.AgentConfig{ServerAddress: host},
+		httpClient: srv.Client(),
+		logger:     testLogger,
+		realIP:     "10.0.0.5",
+	}
+
+	metrics := []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: ptr(int64(5))}}
+	require.NoError(t, a.sendMetricsBatch(t.Context(), metrics))
+
+	assert.Equal(t, "10.0.0.5", gotIP)
+}
+
+func TestSendMetricsBatchOmitsRealIPHeaderWhenNotConfigured(t *testing.T) {
+	sawHeader := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawHeader = r.Header.Get(realIPHeader) != ""
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+	a := &Agent{
+		cfg:        &config.AgentConfig{ServerAddress: host},
+		httpClient: srv.Client(),
+		logger:     testLogger,
+	}
+
+	metrics := []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: ptr(int64(5))}}
+	require.NoError(t, a.sendMetricsBatch(t.Context(), metrics))
+
+	assert.False(t, sawHeader, "no real IP configured — request must not carry an X-Real-IP header")
+}
+
 func TestSendMetricsBatchEncryptsWhenCryptoKeyConfigured(t *testing.T) {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)

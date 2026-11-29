@@ -2,6 +2,7 @@ package helper
 
 import (
 	"log/slog"
+	"net"
 	"time"
 
 	"github.com/alexandrovas/go-musthave-metrics/internal/config"
@@ -86,3 +87,37 @@ func (f *LogFormatValue) String() string { return string(*f) }
 
 // Type реализует pflag.Value: формат передаётся как строка.
 func (f *LogFormatValue) Type() string { return "string" }
+
+// CIDRValue — кастомный тип флага для доверенной подсети. Принимает строку
+// в формате CIDR (например, 192.168.1.0/24) и приводит её к *net.IPNet; nil
+// означает, что подсеть не задана.
+type CIDRValue struct {
+	net *net.IPNet
+}
+
+// NewCIDRValue создаёт CIDRValue с начальным значением def.
+func NewCIDRValue(def *net.IPNet) *CIDRValue {
+	d := &CIDRValue{net: def}
+	return d
+}
+
+// Set реализует pflag.Value: парсит строку в CIDRValue.
+func (d *CIDRValue) Set(s string) error {
+	v, err := config.ParseCIDR(s)
+	if err != nil {
+		return err
+	}
+	d.net = v
+	return nil
+}
+
+// String реализует pflag.Value: возвращает текущее значение в виде строки.
+func (d *CIDRValue) String() string {
+	if d.net == nil {
+		return ""
+	}
+	return d.net.String()
+}
+
+// Type реализует pflag.Value: возвращает имя типа флага.
+func (d *CIDRValue) Type() string { return "string" }
