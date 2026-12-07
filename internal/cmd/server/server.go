@@ -6,17 +6,21 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os/signal"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/alexandrovas/go-musthave-metrics/internal/audit"
 	"github.com/alexandrovas/go-musthave-metrics/internal/config"
 	"github.com/alexandrovas/go-musthave-metrics/internal/crypto"
+	handlerGRPC "github.com/alexandrovas/go-musthave-metrics/internal/handler/grpc"
 	handlerHttp "github.com/alexandrovas/go-musthave-metrics/internal/handler/http"
 	"github.com/alexandrovas/go-musthave-metrics/internal/repository"
 	"github.com/alexandrovas/go-musthave-metrics/internal/service"
+	"google.golang.org/grpc"
 )
 
 // Компиляционная проверка: реализации хранилищ удовлетворяют service.Repository.
@@ -32,7 +36,7 @@ type stateSaver interface {
 	Save() error
 }
 
-// Server — сервер метрик: поднимает хранилище и HTTP-обработчики, слушает порт.
+// Server — сервер метрик: поднимает хранилище и HTTP/gRPC обработчики.
 type Server struct {
 	cfg    *config.ServerConfig
 	logger *slog.Logger
@@ -59,9 +63,30 @@ func (s *Server) auditObservers() []audit.Observer {
 	return observers
 }
 
-// Run запускает сервер: инициализирует хранилище, настраивает роутер и слушает
-// адрес из конфигурации до SIGTERM, SIGINT или SIGQUIT. При завершении дожидается
-// HTTP-обработчиков и сохраняет финальное состояние хранилища.
+func (s *Server) stopGRPCServer(server *grpc.Server) {
+	if server == nil {
+		return
+	}
+
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		server.GracefulStop()
+	}()
+
+	timer := time.NewTimer(s.cfg.GRPCShutdownTimeout)
+	defer timer.Stop()
+	select {
+	case <-stopped:
+	case <-timer.C:
+		s.logger.Warn("gRPC graceful shutdown timed out; stopping immediately")
+		server.Stop()
+		<-stopped
+	}
+}
+
+// Run запускает HTTP-сервер и, если настроен, gRPC-сервер до получения SIGTERM/SIGINT/SIGQUIT.
+// При завершении дожидается обработчиков и сохраняет финальное состояние.
 func (s *Server) Run() error {
 	var cryptoKey *rsa.PrivateKey
 	if s.cfg.CryptoKey != "" {
@@ -75,6 +100,17 @@ func (s *Server) Run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(),
 		syscall.SIGTERM, syscall.SIGINT, syscall.SIGQUIT)
 	defer cancel()
+
+	var grpcListener net.Listener
+	var grpcServer *grpc.Server
+	if s.cfg.GRPCAddress != "" {
+		var err error
+		grpcListener, err = net.Listen("tcp", s.cfg.GRPCAddress)
+		if err != nil {
+			return fmt.Errorf("listen for gRPC on %s: %w", s.cfg.GRPCAddress, err)
+		}
+		defer grpcListener.Close()
+	}
 
 	var wg sync.WaitGroup
 
@@ -114,6 +150,16 @@ func (s *Server) Run() error {
 
 	auditor := audit.NewDispatcher(s.logger, s.cfg.AuditWorkers,
 		s.cfg.AuditQueueSize, s.auditObservers()...)
+	if grpcListener != nil {
+		grpcServer = handlerGRPC.NewServer(repo,
+			handlerGRPC.WithTrustedSubnet(s.cfg.TrustedSubnet))
+		wg.Go(func() {
+			if err := grpcServer.Serve(grpcListener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+				s.logger.Error("gRPC server stopped", "error", err)
+			}
+		})
+		s.logger.Info("starting gRPC server", "address", s.cfg.GRPCAddress)
+	}
 
 	srv := &http.Server{
 		Addr: s.cfg.Address,
@@ -129,6 +175,7 @@ func (s *Server) Run() error {
 		if err := srv.Shutdown(context.Background()); err != nil {
 			s.logger.Error("server shutdown", "error", err)
 		}
+		s.stopGRPCServer(grpcServer)
 	})
 
 	s.logger.Info("starting server", "address", s.cfg.Address)

@@ -54,6 +54,8 @@ func cmd() *cobra.Command {
 
 	cmd.PersistentFlags().StringVarP(&configFile, "config", "c", "config.yaml", "config file path")
 	cmd.PersistentFlags().StringP("address", "a", "localhost:8080", "server listen address")
+	cmd.PersistentFlags().String("grpc-address", "", "gRPC server listen address (disabled when empty)")
+	cmd.PersistentFlags().VarP(cmdHelper.NewDurationValue(3*time.Second), "grpc-shutdown-timeout", "g", "gRPC graceful shutdown timeout")
 	cmd.PersistentFlags().VarP(cmdHelper.NewDurationValue(300*time.Second), "store-interval", "i", "storage save interval (0 - synchronously write)")
 	cmd.PersistentFlags().StringP("file-storage-path", "f", "", "state file storage path")
 	cmd.PersistentFlags().BoolP("restore", "r", false, "restore previosly saved state")

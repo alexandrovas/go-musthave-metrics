@@ -51,7 +51,10 @@ func cmd() *cobra.Command {
 	})
 
 	cmd.PersistentFlags().StringVarP(&configFile, "config", "c", "config.yaml", "config file path")
-	cmd.PersistentFlags().StringP("address", "a", "localhost:8080", "server address")
+	cmd.PersistentFlags().StringP("address", "a", "localhost:8080", "HTTP server address (set empty to use grpc-address)")
+	cmd.PersistentFlags().String("grpc-address", "", "gRPC server address (when set, metrics are sent over gRPC)")
+	cmd.PersistentFlags().Var(cmdHelper.NewDurationValue(5*time.Second), "http-timeout", "HTTP request timeout")
+	cmd.PersistentFlags().Var(cmdHelper.NewDurationValue(5*time.Second), "grpc-timeout", "gRPC request timeout")
 	cmd.PersistentFlags().VarP(cmdHelper.NewDurationValue(2*time.Second), "poll-interval", "p", "Metrics poll interval (e.g. 2s or 2)")
 	cmd.PersistentFlags().VarP(cmdHelper.NewDurationValue(10*time.Second), "report-interval", "r", "Metrics report interval (e.g. 10s or 10)")
 	cmd.PersistentFlags().Uint16P("rate-limit", "l", 5, "max number of simultaneously outgoing requests to the server")

@@ -42,6 +42,8 @@ func unsetEnv(t *testing.T, key string) {
 func newServerFlagSet() *pflag.FlagSet {
 	fs := pflag.NewFlagSet("server", pflag.ContinueOnError)
 	fs.StringP("address", "a", "localhost:8080", "")
+	fs.String("grpc-address", "", "")
+	fs.Duration("grpc-shutdown-timeout", 3*time.Second, "")
 	fs.DurationP("store-interval", "i", 300*time.Second, "")
 	fs.StringP("file-storage-path", "f", "", "")
 	fs.BoolP("restore", "r", false, "")
@@ -61,6 +63,9 @@ func newServerFlagSet() *pflag.FlagSet {
 func newAgentFlagSet() *pflag.FlagSet {
 	fs := pflag.NewFlagSet("agent", pflag.ContinueOnError)
 	fs.StringP("address", "a", "localhost:8080", "")
+	fs.String("grpc-address", "", "")
+	fs.Duration("http-timeout", 5*time.Second, "")
+	fs.Duration("grpc-timeout", 5*time.Second, "")
 	fs.DurationP("poll-interval", "p", 2*time.Second, "")
 	fs.DurationP("report-interval", "r", 10*time.Second, "")
 	fs.Uint16P("rate-limit", "l", 5, "")
@@ -172,6 +177,8 @@ func TestStringToBoolHook(t *testing.T) {
 func TestLoadServerConfig_FromFlags(t *testing.T) {
 	fs := newServerFlagSet()
 	require.NoError(t, fs.Set("address", "flag-host:9090"))
+	require.NoError(t, fs.Set("grpc-address", "127.0.0.1:3200"))
+	require.NoError(t, fs.Set("grpc-shutdown-timeout", "4s"))
 	require.NoError(t, fs.Set("store-interval", "45s"))
 	require.NoError(t, fs.Set("file-storage-path", "/tmp/flag-metrics.json"))
 	require.NoError(t, fs.Set("restore", "true"))
@@ -187,6 +194,8 @@ func TestLoadServerConfig_FromFlags(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "flag-host:9090", cfg.Address)
+	assert.Equal(t, "127.0.0.1:3200", cfg.GRPCAddress)
+	assert.Equal(t, 4*time.Second, cfg.GRPCShutdownTimeout)
 	assert.Equal(t, 45*time.Second, cfg.StoreInterval)
 	assert.Equal(t, "/tmp/flag-metrics.json", cfg.FileStoragePath)
 	assert.True(t, cfg.RestoreState)
@@ -202,6 +211,8 @@ func TestLoadServerConfig_FromFlags(t *testing.T) {
 func TestLoadServerConfig_FromYAMLFile(t *testing.T) {
 	path := writeConfigFile(t, `
 address: "file-host:8080"
+grpc_address: "file-grpc-host:3200"
+grpc_shutdown_timeout: "6s"
 store_interval: "30"
 file_storage_path: "/tmp/file-metrics.json"
 restore: "true"
@@ -221,6 +232,8 @@ log:
 	require.NoError(t, err)
 
 	assert.Equal(t, "file-host:8080", cfg.Address)
+	assert.Equal(t, "file-grpc-host:3200", cfg.GRPCAddress)
+	assert.Equal(t, 6*time.Second, cfg.GRPCShutdownTimeout)
 	assert.Equal(t, 30*time.Second, cfg.StoreInterval)
 	assert.Equal(t, "/tmp/file-metrics.json", cfg.FileStoragePath)
 	assert.True(t, cfg.RestoreState)
@@ -294,6 +307,7 @@ func TestLoadServerConfig_FromJSONFile(t *testing.T) {
 func TestLoadServerConfig_EnvOverridesFlag(t *testing.T) {
 	t.Setenv("ADDRESS", "env-host:8080")
 	t.Setenv("CRYPTO_KEY", "/tmp/env-private.pem")
+	t.Setenv("GRPC_SHUTDOWN_TIMEOUT", "7s")
 
 	fs := newServerFlagSet()
 	require.NoError(t, fs.Set("address", "flag-host:9090"))
@@ -302,14 +316,59 @@ func TestLoadServerConfig_EnvOverridesFlag(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "env-host:8080", cfg.Address)
 	assert.Equal(t, "/tmp/env-private.pem", cfg.CryptoKey)
+	assert.Equal(t, 7*time.Second, cfg.GRPCShutdownTimeout)
 }
 
 func TestLoadAgentConfig_CryptoKeyFromEnv(t *testing.T) {
 	t.Setenv("CRYPTO_KEY", "/tmp/env-public.pem")
 
-	cfg, err := LoadAgentConfig(missingConfigPath(t), newAgentFlagSet())
+	flags := newAgentFlagSet()
+	require.NoError(t, flags.Set("address", "localhost:8080"))
+	cfg, err := LoadAgentConfig(missingConfigPath(t), flags)
 	require.NoError(t, err)
 	assert.Equal(t, "/tmp/env-public.pem", cfg.CryptoKey)
+}
+
+func TestLoadAgentConfig_GRPCAddressFromEnv(t *testing.T) {
+	t.Setenv("GRPC_ADDRESS", "grpc.example.test:3200")
+
+	flags := newAgentFlagSet()
+	require.NoError(t, flags.Set("address", ""))
+	cfg, err := LoadAgentConfig(missingConfigPath(t), flags)
+	require.NoError(t, err)
+	assert.Empty(t, cfg.ServerAddress)
+	assert.Equal(t, "grpc.example.test:3200", cfg.GRPCAddress)
+}
+
+func TestLoadAgentConfig_DefaultServerAddress(t *testing.T) {
+	cfg, err := LoadAgentConfig(missingConfigPath(t), newAgentFlagSet())
+	require.NoError(t, err)
+	assert.Equal(t, "localhost:8080", cfg.ServerAddress)
+	assert.Empty(t, cfg.GRPCAddress)
+}
+
+func TestLoadAgentConfig_TimeoutsFromEnv(t *testing.T) {
+	t.Setenv("ADDRESS", "http.example.test:8080")
+	t.Setenv("HTTP_TIMEOUT", "8s")
+	t.Setenv("GRPC_TIMEOUT", "11s")
+
+	cfg, err := LoadAgentConfig(missingConfigPath(t), newAgentFlagSet())
+	require.NoError(t, err)
+	assert.Equal(t, 8*time.Second, cfg.HTTPTimeout)
+	assert.Equal(t, 11*time.Second, cfg.GRPCTimeout)
+}
+
+func TestLoadAgentConfig_TimeoutsFromYAMLFile(t *testing.T) {
+	path := writeConfigFile(t, `
+address: "http.example.test:8080"
+http_timeout: "8s"
+grpc_timeout: "11s"
+`)
+
+	cfg, err := LoadAgentConfig(path, newAgentFlagSet())
+	require.NoError(t, err)
+	assert.Equal(t, 8*time.Second, cfg.HTTPTimeout)
+	assert.Equal(t, 11*time.Second, cfg.GRPCTimeout)
 }
 
 func TestLoadServerConfig_EnvBareNumberDuration(t *testing.T) {
@@ -323,6 +382,8 @@ func TestLoadServerConfig_EnvBareNumberDuration(t *testing.T) {
 func TestLoadAgentConfig_FromFlags(t *testing.T) {
 	fs := newAgentFlagSet()
 	require.NoError(t, fs.Set("address", "flag-host:9090"))
+	require.NoError(t, fs.Set("http-timeout", "7s"))
+	require.NoError(t, fs.Set("grpc-timeout", "9s"))
 	require.NoError(t, fs.Set("poll-interval", "3s"))
 	require.NoError(t, fs.Set("report-interval", "15s"))
 	require.NoError(t, fs.Set("rate-limit", "7"))
@@ -335,6 +396,9 @@ func TestLoadAgentConfig_FromFlags(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "flag-host:9090", cfg.ServerAddress)
+	assert.Empty(t, cfg.GRPCAddress)
+	assert.Equal(t, 7*time.Second, cfg.HTTPTimeout)
+	assert.Equal(t, 9*time.Second, cfg.GRPCTimeout)
 	assert.Equal(t, 3*time.Second, cfg.PollInterval)
 	assert.Equal(t, 15*time.Second, cfg.ReportInterval)
 	assert.Equal(t, uint16(7), cfg.RateLimit)
@@ -370,16 +434,63 @@ func TestLoadAgentConfig_Validation(t *testing.T) {
 			mutate:  func(fs *pflag.FlagSet) { _ = fs.Set("rate-limit", "0") },
 			wantErr: "rate-limit must be strictly positive",
 		},
+		{
+			name:    "http-timeout zero",
+			mutate:  func(fs *pflag.FlagSet) { _ = fs.Set("http-timeout", "0s") },
+			wantErr: "http-timeout must be strictly positive",
+		},
+		{
+			name:    "grpc-timeout negative",
+			mutate:  func(fs *pflag.FlagSet) { _ = fs.Set("grpc-timeout", "-1s") },
+			wantErr: "grpc-timeout must be strictly positive",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fs := newAgentFlagSet()
+			_ = fs.Set("address", "localhost:8080")
 			tt.mutate(fs)
 
 			_, err := LoadAgentConfig(missingConfigPath(t), fs)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestLoadAgentConfig_RequiresExactlyOneTransportAddress(t *testing.T) {
+	tests := []struct {
+		name     string
+		address  string
+		grpcAddr string
+		wantErr  bool
+	}{
+		{name: "neither address is set", wantErr: true},
+		{name: "HTTP address", address: "localhost:8080"},
+		{name: "gRPC address", grpcAddr: "localhost:3200"},
+		{name: "both addresses", address: "localhost:8080", grpcAddr: "localhost:3200", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flags := newAgentFlagSet()
+			if tt.address == "" {
+				require.NoError(t, flags.Set("address", ""))
+			}
+			if tt.address != "" {
+				_ = flags.Set("address", tt.address)
+			}
+			if tt.grpcAddr != "" {
+				_ = flags.Set("grpc-address", tt.grpcAddr)
+			}
+			_, err := LoadAgentConfig(missingConfigPath(t), flags)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.Contains(t, err.Error(), "exactly one of address or grpc-address")
+			} else {
+				require.NoError(t, err)
+			}
 		})
 	}
 }
