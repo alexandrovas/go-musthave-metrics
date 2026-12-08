@@ -79,7 +79,6 @@ func TestServerSavesStateOnSIGTERM(t *testing.T) {
 
 	grpcConn, err := grpc.NewClient(grpcAddress, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(t, err)
-	defer grpcConn.Close()
 	grpcCtx, grpcCancel := context.WithTimeout(t.Context(), time.Second)
 	defer grpcCancel()
 	grpcRequest := (metricspb.UpdateMetricsRequest_builder{Metrics: []*metricspb.Metric{
