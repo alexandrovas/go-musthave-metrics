@@ -183,7 +183,7 @@ func startWorkers(t *testing.T, a *Agent, n uint16) *sync.WaitGroup {
 	t.Helper()
 	var wg sync.WaitGroup
 	for idx := range n {
-		wg.Go(func() { a.runWorker(t.Context(), idx) })
+		wg.Go(func() { a.runWorker(idx) })
 	}
 	return &wg
 }

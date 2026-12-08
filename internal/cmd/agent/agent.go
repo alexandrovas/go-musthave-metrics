@@ -87,7 +87,7 @@ func (a *Agent) Run() error {
 	a.logger.Info("Start push workers", "count", a.cfg.RateLimit)
 	for idx := range a.cfg.RateLimit {
 		workersWG.Go(func() {
-			a.runWorker(context.Background(), idx)
+			a.runWorker(idx)
 		})
 	}
 
@@ -153,28 +153,23 @@ func (a *Agent) runPolling(ctx context.Context) {
 	a.logger.Debug("Polling stopped")
 }
 
-func (a *Agent) runWorker(ctx context.Context, idx uint16) {
+func (a *Agent) runWorker(idx uint16) {
 	log := a.logger.With("worker", idx)
 	for {
-		select {
-		case j, ok := <-a.jobs:
-			if !ok || len(j.metrics) == 0 {
-				return
-			}
-
-			metrics := make([]models.Metrics, len(j.metrics))
-			for i, m := range j.metrics {
-				metrics[i] = m.Metric
-			}
-			if err := a.sendMetricsBatch(ctx, metrics); err != nil {
-				log.Error("send metrics batch", "error", err)
-				for _, pm := range j.metrics {
-					pm.Restore()
-				}
-			}
-
-		case <-ctx.Done():
+		j, ok := <-a.jobs
+		if !ok || len(j.metrics) == 0 {
 			return
+		}
+
+		metrics := make([]models.Metrics, len(j.metrics))
+		for i, m := range j.metrics {
+			metrics[i] = m.Metric
+		}
+		if err := a.sendMetricsBatch(context.Background(), metrics); err != nil {
+			log.Error("send metrics batch", "error", err)
+			for _, pm := range j.metrics {
+				pm.Restore()
+			}
 		}
 	}
 }
