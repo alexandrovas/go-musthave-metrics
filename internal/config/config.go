@@ -243,11 +243,17 @@ func LoadAgentConfig(configPath string, flags *pflag.FlagSet) (*AgentConfig, err
 	if (cfg.ServerAddress == "") == (cfg.GRPCAddress == "") {
 		return nil, fmt.Errorf("exactly one of address or grpc-address must be specified")
 	}
-	if cfg.HTTPTimeout <= 0 {
-		return nil, fmt.Errorf("http-timeout must be strictly positive, got %s", cfg.HTTPTimeout)
+	// параметры, специфичные только для HTTP-транспорта
+	if cfg.ServerAddress != "" {
+		if cfg.HTTPTimeout <= 0 {
+			return nil, fmt.Errorf("http-timeout must be strictly positive, got %s", cfg.HTTPTimeout)
+		}
 	}
-	if cfg.GRPCTimeout <= 0 {
-		return nil, fmt.Errorf("grpc-timeout must be strictly positive, got %s", cfg.GRPCTimeout)
+	// параметры, специфичные только для gRPC-транспорта
+	if cfg.GRPCAddress != "" {
+		if cfg.GRPCTimeout <= 0 {
+			return nil, fmt.Errorf("grpc-timeout must be strictly positive, got %s", cfg.GRPCTimeout)
+		}
 	}
 	if cfg.PollInterval <= 0 {
 		return nil, fmt.Errorf("poll-interval must be strictly positive, got %s", cfg.PollInterval)

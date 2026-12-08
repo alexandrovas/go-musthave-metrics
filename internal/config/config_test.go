@@ -413,6 +413,7 @@ func TestLoadAgentConfig_Validation(t *testing.T) {
 		name    string
 		mutate  func(fs *pflag.FlagSet)
 		wantErr string
+		useGRPC bool
 	}{
 		{
 			name:    "poll-interval zero",
@@ -443,18 +444,56 @@ func TestLoadAgentConfig_Validation(t *testing.T) {
 			name:    "grpc-timeout negative",
 			mutate:  func(fs *pflag.FlagSet) { _ = fs.Set("grpc-timeout", "-1s") },
 			wantErr: "grpc-timeout must be strictly positive",
+			useGRPC: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			fs := newAgentFlagSet()
-			_ = fs.Set("address", "localhost:8080")
+			if tt.useGRPC {
+				_ = fs.Set("address", "")
+				_ = fs.Set("grpc-address", "localhost:3200")
+			} else {
+				_ = fs.Set("address", "localhost:8080")
+			}
 			tt.mutate(fs)
 
 			_, err := LoadAgentConfig(missingConfigPath(t), fs)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestLoadAgentConfig_IgnoresInactiveTransportTimeout(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*pflag.FlagSet)
+	}{
+		{
+			name: "HTTP ignores gRPC timeout",
+			setup: func(flags *pflag.FlagSet) {
+				_ = flags.Set("address", "localhost:8080")
+				_ = flags.Set("grpc-timeout", "0s")
+			},
+		},
+		{
+			name: "gRPC ignores HTTP timeout",
+			setup: func(flags *pflag.FlagSet) {
+				_ = flags.Set("address", "")
+				_ = flags.Set("grpc-address", "localhost:3200")
+				_ = flags.Set("http-timeout", "0s")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			flags := newAgentFlagSet()
+			tt.setup(flags)
+			_, err := LoadAgentConfig(missingConfigPath(t), flags)
+			require.NoError(t, err)
 		})
 	}
 }
