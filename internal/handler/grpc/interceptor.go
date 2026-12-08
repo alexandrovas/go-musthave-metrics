@@ -13,7 +13,7 @@ import (
 
 // TrustedSubnetUnaryInterceptor отклоняет RPC-запросы, если metadata x-real-ip
 // отсутствует, содержит некорректный IP или адрес не входит в доверенную подсеть.
-// При nil-подсети проверка отключена.
+// Проверка параметра subnet на nil должна быть на вызывающей стороне.
 func TrustedSubnetUnaryInterceptor(subnet *net.IPNet) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, request any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		md, ok := metadata.FromIncomingContext(ctx)
