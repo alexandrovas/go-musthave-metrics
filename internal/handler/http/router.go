@@ -10,7 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/alexandrovas/go-musthave-metrics/internal/audit"
-	"github.com/alexandrovas/go-musthave-metrics/internal/middleware"
+	httpMiddleware "github.com/alexandrovas/go-musthave-metrics/internal/middleware/http"
 	"github.com/alexandrovas/go-musthave-metrics/internal/models"
 	"github.com/alexandrovas/go-musthave-metrics/internal/service"
 )
@@ -75,17 +75,17 @@ func NewRouter(repo service.Repository, logger *slog.Logger, auditor *audit.Disp
 
 	// Расшифровка оборачивает сжатие: агент шифрует уже gzip-сжатое тело.
 	if options.cryptoKey != nil {
-		r.Use(middleware.DecryptBody(options.cryptoKey))
+		r.Use(httpMiddleware.DecryptBody(options.cryptoKey))
 	}
 	// Глобальные middlewares для всех запросов (логирование и сжатие ответов)
-	r.Use(middleware.Logger(logger), middleware.Compression)
+	r.Use(httpMiddleware.Logger(logger), httpMiddleware.Compression)
 
 	// Если указан hashKey, то подписываем все исходящие ответы
 	// и проверяем входящие запросы, если в них есть подпись
 	if options.hashKey != "" {
 		r.Use(
-			middleware.SignResponse(options.hashKey),
-			middleware.ValidateSignature(options.hashKey),
+			httpMiddleware.SignResponse(options.hashKey),
+			httpMiddleware.ValidateSignature(options.hashKey),
 		)
 	}
 
@@ -94,10 +94,10 @@ func NewRouter(repo service.Repository, logger *slog.Logger, auditor *audit.Disp
 	// и HTML-страница списка метрик остаются доступны без проверки X-Real-IP.
 	r.Group(func(r chi.Router) {
 		if options.trustedSubnet != nil {
-			r.Use(middleware.RequireTrustedSubnet(options.trustedSubnet))
+			r.Use(httpMiddleware.RequireTrustedSubnet(options.trustedSubnet))
 		}
 
-		jsonRouter := r.With(middleware.RequireContentTypeJSON)
+		jsonRouter := r.With(httpMiddleware.RequireContentTypeJSON)
 		jsonRouter.Post("/update", h.UpdateMetricJSON)
 		jsonRouter.Post("/update/", h.UpdateMetricJSON) // для успешного прохождения тестов в Github
 		jsonRouter.Post("/updates", h.BatchUpdateMeticsJSON)
@@ -105,8 +105,8 @@ func NewRouter(repo service.Repository, logger *slog.Logger, auditor *audit.Disp
 		r.Post("/update/{type}/{name}/{value}", h.UpdateMetric)
 	})
 
-	r.With(middleware.RequireContentTypeJSON).Post("/value", h.ValueJSON)
-	r.With(middleware.RequireContentTypeJSON).Post("/value/", h.ValueJSON) // для успешного прохождения тестов в Github
+	r.With(httpMiddleware.RequireContentTypeJSON).Post("/value", h.ValueJSON)
+	r.With(httpMiddleware.RequireContentTypeJSON).Post("/value/", h.ValueJSON) // для успешного прохождения тестов в Github
 	r.Get("/value/{type}/{name}", h.GetMetric)
 
 	r.Get("/ping", h.Ping)

@@ -3,6 +3,7 @@ package grpc
 import (
 	"net"
 
+	middlewareGrpc "github.com/alexandrovas/go-musthave-metrics/internal/middleware/grpc"
 	pb "github.com/alexandrovas/go-musthave-metrics/internal/proto"
 	"github.com/alexandrovas/go-musthave-metrics/internal/service"
 	"google.golang.org/grpc"
@@ -35,7 +36,7 @@ func NewServer(repo service.Repository, opts ...Option) *grpc.Server {
 	var grpcOpts []grpc.ServerOption
 	if options.trustedSubnet != nil {
 		grpcOpts = append(grpcOpts,
-			grpc.UnaryInterceptor(TrustedSubnetUnaryInterceptor(options.trustedSubnet)))
+			grpc.UnaryInterceptor(middlewareGrpc.TrustedSubnetUnaryInterceptor(options.trustedSubnet)))
 	}
 
 	server := grpc.NewServer(grpcOpts...)
