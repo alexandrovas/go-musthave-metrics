@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"reflect"
 	"strings"
@@ -56,23 +57,29 @@ type LogConfig struct {
 
 // ServerConfig — конфигурация сервера.
 type ServerConfig struct {
-	Address         string        `koanf:"address"`
-	Log             LogConfig     `koanf:"log"`
-	StoreInterval   time.Duration `koanf:"store_interval"`
-	FileStoragePath string        `koanf:"file_storage_path"`
-	RestoreState    bool          `koanf:"restore"`
-	DatabaseDSN     string        `koanf:"database_dsn"`
-	Key             string        `koanf:"key"`
-	CryptoKey       string        `koanf:"crypto_key"`
-	AuditFile       string        `koanf:"audit_file"`
-	AuditURL        string        `koanf:"audit_url"`
-	AuditWorkers    int           `koanf:"audit_workers"`
-	AuditQueueSize  int           `koanf:"audit_queue_size"`
+	Address             string        `koanf:"address"`
+	GRPCAddress         string        `koanf:"grpc_address"`
+	GRPCShutdownTimeout time.Duration `koanf:"grpc_shutdown_timeout"`
+	Log                 LogConfig     `koanf:"log"`
+	StoreInterval       time.Duration `koanf:"store_interval"`
+	FileStoragePath     string        `koanf:"file_storage_path"`
+	RestoreState        bool          `koanf:"restore"`
+	DatabaseDSN         string        `koanf:"database_dsn"`
+	Key                 string        `koanf:"key"`
+	CryptoKey           string        `koanf:"crypto_key"`
+	TrustedSubnet       *net.IPNet    `koanf:"trusted_subnet"`
+	AuditFile           string        `koanf:"audit_file"`
+	AuditURL            string        `koanf:"audit_url"`
+	AuditWorkers        int           `koanf:"audit_workers"`
+	AuditQueueSize      int           `koanf:"audit_queue_size"`
 }
 
 // AgentConfig — конфигурация агента сбора метрик.
 type AgentConfig struct {
 	ServerAddress  string        `koanf:"address"`
+	GRPCAddress    string        `koanf:"grpc_address"`
+	HTTPTimeout    time.Duration `koanf:"http_timeout"`
+	GRPCTimeout    time.Duration `koanf:"grpc_timeout"`
 	PollInterval   time.Duration `koanf:"poll_interval"`
 	ReportInterval time.Duration `koanf:"report_interval"`
 	RateLimit      uint16        `koanf:"rate_limit"`
@@ -133,6 +140,19 @@ func stringToBoolHook(from reflect.Type, to reflect.Type, data any) (any, error)
 	return data, nil
 }
 
+// stringToCIDRDecodeHook учит mapstructure преобразовывать строки
+// формата CIDR в *net.IPNet.
+func stringToCIDRDecodeHook(from reflect.Type, to reflect.Type, data any) (any, error) {
+	if from.Kind() != reflect.String || to != reflect.TypeFor[*net.IPNet]() {
+		return data, nil
+	}
+	f, err := ParseCIDR(data.(string))
+	if err != nil {
+		return data, err
+	}
+	return f, nil
+}
+
 // loadInto читает конфиг из файла, переменных окружения и CLI-флагов (в порядке возрастания приоритета)
 // и распаковывает результат в out.
 func loadInto(configPath string, flags *pflag.FlagSet, out any) error {
@@ -175,6 +195,7 @@ func loadInto(configPath string, flags *pflag.FlagSet, out any) error {
 				durationDecodeHook,
 				slogLevelDecodeHook,
 				logFormatDecodeHook,
+				stringToCIDRDecodeHook,
 				mapstructure.StringToTimeDurationHookFunc(),
 				stringToBoolHook,
 				mapstructure.StringToUint16HookFunc(),
@@ -212,12 +233,27 @@ func LoadServerConfig(configPath string, flags *pflag.FlagSet) (*ServerConfig, e
 	return &cfg, nil
 }
 
-// LoadAgentConfig загружает конфигурацию агента и валидирует, что poll-interval,
-// report-interval и rate-limit строго положительны.
+// LoadAgentConfig загружает конфигурацию агента и проверяет адрес транспорта,
+// таймауты, интервалы опроса/отчёта и лимит запросов.
 func LoadAgentConfig(configPath string, flags *pflag.FlagSet) (*AgentConfig, error) {
 	var cfg AgentConfig
 	if err := loadInto(configPath, flags, &cfg); err != nil {
 		return nil, err
+	}
+	if (cfg.ServerAddress == "") == (cfg.GRPCAddress == "") {
+		return nil, fmt.Errorf("exactly one of address or grpc-address must be specified")
+	}
+	// параметры, специфичные только для HTTP-транспорта
+	if cfg.ServerAddress != "" {
+		if cfg.HTTPTimeout <= 0 {
+			return nil, fmt.Errorf("http-timeout must be strictly positive, got %s", cfg.HTTPTimeout)
+		}
+	}
+	// параметры, специфичные только для gRPC-транспорта
+	if cfg.GRPCAddress != "" {
+		if cfg.GRPCTimeout <= 0 {
+			return nil, fmt.Errorf("grpc-timeout must be strictly positive, got %s", cfg.GRPCTimeout)
+		}
 	}
 	if cfg.PollInterval <= 0 {
 		return nil, fmt.Errorf("poll-interval must be strictly positive, got %s", cfg.PollInterval)

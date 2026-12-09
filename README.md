@@ -149,3 +149,23 @@ openssl rsa -in private.pem -pubout -out public.pem
 Вместо флага `-crypto-key` можно задать переменную окружения `CRYPTO_KEY`.
 Агент использует RSA-OAEP для защиты случайного AES-ключа, а данные шифрует
 AES-GCM; таким образом поддерживаются пакеты любого размера.
+
+## gRPC-транспорт
+
+Для обмена пакетами метрик по gRPC задайте адрес gRPC-сервера обоим процессам:
+
+```bash
+./musthave-metrics-server -grpc-address localhost:3200
+./musthave-metrics-agent -grpc-address localhost:3200
+```
+
+В сервере адрес задаёт bind-адрес, в агенте — адрес назначения. Эквивалентная
+переменная окружения — `GRPC_ADDRESS`. Агенту необходимо задать ровно один из
+параметров `-address` и `-grpc-address`; для HTTP используется первый, для gRPC —
+второй. gRPC listener сервера запускается только при заданном адресе. При
+настроенном `trusted_subnet` агент передаёт свой исходящий IP в gRPC metadata
+`x-real-ip`; сервер отклоняет запросы из отсутствующей или недоверенной подсети.
+Таймауты запросов агента настраиваются флагами `-http-timeout` и `-grpc-timeout`
+или переменными `HTTP_TIMEOUT` и `GRPC_TIMEOUT`; по умолчанию оба равны `5s`.
+Таймаут graceful shutdown gRPC-сервера настраивается флагом
+`-grpc-shutdown-timeout` или переменной `GRPC_SHUTDOWN_TIMEOUT` (по умолчанию `3s`).

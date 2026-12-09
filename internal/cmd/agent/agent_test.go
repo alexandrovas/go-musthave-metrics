@@ -8,7 +8,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/alexandrovas/go-musthave-metrics/internal/cmd/agent/sender"
 	"github.com/alexandrovas/go-musthave-metrics/internal/collectors"
 	"github.com/alexandrovas/go-musthave-metrics/internal/config"
 	"github.com/alexandrovas/go-musthave-metrics/internal/crypto"
@@ -142,9 +142,9 @@ func TestSendMetricsBatch(t *testing.T) {
 				cfg: &config.AgentConfig{
 					ServerAddress: host,
 				},
-				httpClient: srv.Client(),
-				logger:     testLogger,
+				logger: testLogger,
 			}
+			setTestSender(t, a)
 			err := a.sendMetricsBatch(t.Context(), []models.Metrics{tc.metric})
 			if tc.wantErr {
 				assert.Error(t, err)
@@ -155,9 +155,9 @@ func TestSendMetricsBatch(t *testing.T) {
 	}
 }
 
-func newTestAgent(t *testing.T, host string, numWorkers uint16, collectors []collector, client *http.Client) *Agent {
+func newTestAgent(t *testing.T, host string, numWorkers uint16, collectors []collector) *Agent {
 	t.Helper()
-	return &Agent{
+	a := &Agent{
 		cfg: &config.AgentConfig{
 			ServerAddress:  host,
 			RateLimit:      numWorkers,
@@ -165,17 +165,25 @@ func newTestAgent(t *testing.T, host string, numWorkers uint16, collectors []col
 			ReportInterval: time.Second * 1,
 		},
 		collectors: collectors,
-		httpClient: client,
 		jobs:       make(chan job, 64),
 		logger:     testLogger,
 	}
+	setTestSender(t, a)
+	return a
+}
+
+func setTestSender(t *testing.T, a *Agent) {
+	t.Helper()
+	sender, err := sender.New(a.cfg, a.logger)
+	require.NoError(t, err)
+	a.sender = sender
 }
 
 func startWorkers(t *testing.T, a *Agent, n uint16) *sync.WaitGroup {
 	t.Helper()
 	var wg sync.WaitGroup
 	for idx := range n {
-		wg.Go(func() { a.runWorker(t.Context(), idx) })
+		wg.Go(func() { a.runWorker(idx) })
 	}
 	return &wg
 }
@@ -235,7 +243,7 @@ func TestAgentReport(t *testing.T) {
 			host := strings.TrimPrefix(srv.URL, "http://")
 			a := newTestAgent(t, host, 2, []collector{
 				newFakeCollector(tc.counters, tc.gauges),
-			}, srv.Client())
+			})
 			wg := startWorkers(t, a, 2)
 
 			a.report(t.Context())
@@ -284,7 +292,7 @@ func TestAgentReportBatch(t *testing.T) {
 	host := strings.TrimPrefix(srv.URL, "http://")
 	a := newTestAgent(t, host, 2, []collector{
 		newFakeCollector(make(map[string]int64), gauges),
-	}, srv.Client())
+	})
 	wg := startWorkers(t, a, 2)
 
 	a.report(t.Context())
@@ -306,7 +314,7 @@ func TestAgentReportRestoresCounterOnFailedSend(t *testing.T) {
 	fc := newFakeCollector(map[string]int64{"PollCount": 5}, make(map[string]float64))
 
 	host := strings.TrimPrefix(srv.URL, "http://")
-	a := newTestAgent(t, host, 1, []collector{fc}, srv.Client())
+	a := newTestAgent(t, host, 1, []collector{fc})
 	wg := startWorkers(t, a, 1)
 
 	a.report(t.Context())
@@ -336,11 +344,9 @@ func TestAgentRunDrainsActiveSendOnSIGTERM(t *testing.T) {
 			PollInterval:   time.Hour,
 			ReportInterval: 10 * time.Millisecond,
 		},
-		collectors:     []collector{&oneShotCollector{}},
-		httpClient:     srv.Client(),
-		jobs:           make(chan job, 1),
-		logger:         testLogger,
-		retryIntervals: nil,
+		collectors: []collector{&oneShotCollector{}},
+		jobs:       make(chan job, 1),
+		logger:     testLogger,
 	}
 
 	runDone := make(chan error, 1)
@@ -370,27 +376,9 @@ func TestAgentRunDrainsActiveSendOnSIGTERM(t *testing.T) {
 
 // --- retry tests ---
 
-func TestIsRetriableSendError(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want bool
-	}{
-		{"nil error", nil, false},
-		{"connection refused (net.OpError)", &net.OpError{Op: "dial", Err: errors.New("connection refused")}, true},
-		{"business error (non-200 status)", fmt.Errorf("unexpected status %s", "500 Internal Server Error"), false},
-		{"json encode error", fmt.Errorf("json encode error: %w", errors.New("boom")), false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, isRetriableSendError(tc.err))
-		})
-	}
-}
-
 // TestAgentReportDoesNotRetryOnBusinessError убеждается, что при неуспешном
 // HTTP-статусе (не проблема соединения) агент не выполняет дополнительных
-// попыток — retryIntervals заведомо большие, но тест должен завершиться быстро.
+// попыток.
 func TestAgentReportDoesNotRetryOnBusinessError(t *testing.T) {
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -401,11 +389,10 @@ func TestAgentReportDoesNotRetryOnBusinessError(t *testing.T) {
 
 	host := strings.TrimPrefix(srv.URL, "http://")
 	a := &Agent{
-		cfg:            &config.AgentConfig{ServerAddress: host},
-		httpClient:     srv.Client(),
-		logger:         testLogger,
-		retryIntervals: []time.Duration{time.Minute, time.Minute, time.Minute},
+		cfg:    &config.AgentConfig{ServerAddress: host},
+		logger: testLogger,
 	}
+	setTestSender(t, a)
 
 	err := a.sendMetricsBatch(t.Context(), []models.Metrics{
 		{ID: "PollCount", MType: models.Counter, Delta: ptr(int64(5))},
@@ -414,9 +401,9 @@ func TestAgentReportDoesNotRetryOnBusinessError(t *testing.T) {
 	assert.Equal(t, int32(1), attempts.Load(), "non-connection errors must not be retried")
 }
 
-// TestSendDataRetriesOnConnectionRefused проверяет полный retry-путь: агент не
-// может установить соединение (никто не слушает адрес), несколько попыток
-// проваливаются, а как только сервер поднимается — очередная попытка успешна.
+// TestSendDataRetriesOnConnectionRefused проверяет, что отправитель повторяет
+// отправку после отказа в соединении и успешно отправляет пакет, когда сервер
+// начинает принимать соединения.
 func TestSendDataRetriesOnConnectionRefused(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -441,11 +428,10 @@ func TestSendDataRetriesOnConnectionRefused(t *testing.T) {
 	}()
 
 	a := &Agent{
-		cfg:            &config.AgentConfig{ServerAddress: addr},
-		httpClient:     http.DefaultClient,
-		logger:         testLogger,
-		retryIntervals: []time.Duration{5 * time.Millisecond, 5 * time.Millisecond, 50 * time.Millisecond},
+		cfg:    &config.AgentConfig{ServerAddress: addr},
+		logger: testLogger,
 	}
+	setTestSender(t, a)
 
 	err = a.sendMetricsBatch(t.Context(), []models.Metrics{
 		{ID: "x", MType: models.Counter, Delta: ptr(int64(1))},
@@ -460,7 +446,7 @@ func TestSendMetricsBatchSetsHashHeaderWhenKeyConfigured(t *testing.T) {
 	var gotHash string
 	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotHash = r.Header.Get(hashHeader)
+		gotHash = r.Header.Get("HashSHA256")
 		zr, err := gzip.NewReader(r.Body)
 		require.NoError(t, err)
 		defer zr.Close()
@@ -472,10 +458,10 @@ func TestSendMetricsBatchSetsHashHeaderWhenKeyConfigured(t *testing.T) {
 
 	host := strings.TrimPrefix(srv.URL, "http://")
 	a := &Agent{
-		cfg:        &config.AgentConfig{ServerAddress: host, Key: "secret"},
-		httpClient: srv.Client(),
-		logger:     testLogger,
+		cfg:    &config.AgentConfig{ServerAddress: host, Key: "secret"},
+		logger: testLogger,
 	}
+	setTestSender(t, a)
 
 	metrics := []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: ptr(int64(5))}}
 	require.NoError(t, a.sendMetricsBatch(t.Context(), metrics))
@@ -488,23 +474,45 @@ func TestSendMetricsBatchOmitsHashHeaderWhenNoKey(t *testing.T) {
 	var gotHash string
 	sawHeader := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotHash, sawHeader = r.Header.Get(hashHeader), r.Header.Get(hashHeader) != ""
+		gotHash, sawHeader = r.Header.Get("HashSHA256"), r.Header.Get("HashSHA256") != ""
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
 
 	host := strings.TrimPrefix(srv.URL, "http://")
 	a := &Agent{
-		cfg:        &config.AgentConfig{ServerAddress: host},
-		httpClient: srv.Client(),
-		logger:     testLogger,
+		cfg:    &config.AgentConfig{ServerAddress: host},
+		logger: testLogger,
 	}
+	setTestSender(t, a)
 
 	metrics := []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: ptr(int64(5))}}
 	require.NoError(t, a.sendMetricsBatch(t.Context(), metrics))
 
 	assert.False(t, sawHeader, "no key configured — request must not carry a hash header")
 	assert.Empty(t, gotHash)
+}
+
+func TestSendMetricsBatchIncludesResolvedRealIP(t *testing.T) {
+	var gotIP string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotIP = r.Header.Get("X-Real-IP")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	host := strings.TrimPrefix(srv.URL, "http://")
+	a := &Agent{
+		cfg:    &config.AgentConfig{ServerAddress: host},
+		logger: testLogger,
+	}
+	setTestSender(t, a)
+
+	metrics := []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: ptr(int64(5))}}
+	require.NoError(t, a.sendMetricsBatch(t.Context(), metrics))
+
+	assert.NotEmpty(t, gotIP)
+	assert.NotNil(t, net.ParseIP(gotIP))
 }
 
 func TestSendMetricsBatchEncryptsWhenCryptoKeyConfigured(t *testing.T) {
@@ -553,12 +561,10 @@ func TestSendMetricsBatchEncryptsWhenCryptoKeyConfigured(t *testing.T) {
 
 	host := strings.TrimPrefix(srv.URL, "http://")
 	a := &Agent{
-		cfg:        &config.AgentConfig{ServerAddress: host, CryptoKey: publicKeyPath},
-		httpClient: srv.Client(),
-		logger:     testLogger,
+		cfg:    &config.AgentConfig{ServerAddress: host, CryptoKey: publicKeyPath},
+		logger: testLogger,
 	}
-	// В тесте отправка вызывается напрямую, без Run(), который загружает ключ при старте.
-	require.NoError(t, a.loadCryptoKey())
+	setTestSender(t, a)
 	want := []models.Metrics{{ID: "PollCount", MType: models.Counter, Delta: ptr(int64(5))}}
 	sendErr := a.sendMetricsBatch(t.Context(), want)
 	result := <-results
